@@ -13,6 +13,10 @@ python monthly-preprocessing/demo.py
 python -m pytest -q
 ```
 
+## Verification campaign
+
+The [serial Mac mini guide](campaign/README.md) covers all 40 fits, held-out forecasts and restarts. Run `python campaign/run.py plan` to inspect the exact cases before launching anything.
+
 ## Train one case
 
 Install with `python -m pip install -e .` from the repository root. Edit [configs/training.yaml](configs/training.yaml) to set the data and output roots, member, training and validation months, and seed. Then run all three stages in order.
