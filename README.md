@@ -15,6 +15,8 @@ python -m pytest -q
 
 ## Verification campaign
 
+The [Derecho pilot](campaign/DERECHO.md) submits four genuine training cases on one GPU node. Run `python -m campaign.derecho plan` to preview their assignment.
+
 The [serial Mac mini guide](campaign/README.md) covers all 40 fits, held-out forecasts and restarts. Run `python campaign/run.py plan` to inspect the exact cases before launching anything.
 
 ## Train one case

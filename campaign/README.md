@@ -1,5 +1,7 @@
 # Serial verification campaign on a Mac mini
 
+For one four-GPU node, see the [Derecho training pilot](DERECHO.md).
+
 Run from the repository root in the Python environment you use for Monthly Diffusion. The [40-case manifest](manifest.csv) is copied unchanged from the [Derecho campaign](https://github.com/kjhall01/monthly-diffusion/tree/2b1522f0ca393d1581260c020234a2a78f643802/campaign). The runner uses the v1 training code. Numerical results can differ between implementations and devices.
 
 ## Start training
