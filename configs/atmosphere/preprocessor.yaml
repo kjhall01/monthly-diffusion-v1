@@ -1,0 +1,20 @@
+# Mapping order sets the channel order for the atmosphere autoencoder.
+centering: zonal
+scaling: residual_global
+variables:
+  sfcWind:     {transform: inverse_softplus, scale: 5.0}
+  t2m:         {transform: identity}
+  tcwv:        {transform: inverse_softplus, scale: 10.0}
+  mtpr:        {transform: inverse_softplus, scale: 1.0e-5}
+  mslp:        {transform: identity}
+  olr:         {transform: identity}
+  z500:        {transform: identity}
+  tau300_700:  {transform: identity}
+  t850:        {transform: identity}
+  t500:        {transform: identity}
+  u200:        {transform: identity}
+  v200:        {transform: identity}
+  u50:         {transform: identity}
+  ssrd:        {transform: inverse_softplus, scale: 100.0}
+  tau_x:       {transform: identity}
+  tau_y:       {transform: identity}

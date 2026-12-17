@@ -1,0 +1,13 @@
+# SST controls graph support. Each variable keeps its own loss mask.
+centering: zonal
+scaling: residual_global
+node_mask_variable: sst
+variables:
+  sst:                 {transform: identity}
+  ssh:                 {transform: identity}
+  sss:                 {transform: identity}
+  mld:                 {transform: inverse_softplus, scale: 5.0}
+  sic:                 {transform: logit, eps: 1.0e-4}
+  d20:                 {transform: inverse_softplus, scale: 50.0}
+  ohc300:              {transform: identity}
+  ohc700_minus_ohc300: {transform: identity}
