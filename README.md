@@ -13,6 +13,81 @@ python monthly-preprocessing/demo.py
 python -m pytest -q
 ```
 
+## Train one case
+
+Install with `python -m pip install -e .` from the repository root. Edit [configs/training.yaml](configs/training.yaml) to set the data and output roots, member, training and validation months, and seed. Then run all three stages in order.
+
+```sh
+md-train all --config configs/training.yaml
+```
+
+The defaults use r1i1p1f1, January 1966 through December 2006 for training, and January 1958 through December 1965 for validation. Each interval includes both endpoints. Keep evaluation data separate. For a verification campaign, reuse the base YAML and change the case at the command line.
+
+```sh
+md-train all --config configs/training.yaml \
+    --member r2i1p1f1 --seed 1 \
+    --train-times 1900-01 1940-12 --valid-times 1941-01 1948-12 \
+    --data-root /glade/work/khall/MDv1/monthly-diffusion-data/data \
+    --output-root /glade/work/khall/MDv1/runs --device cuda
+```
+
+You can also launch each stage separately. The two autoencoders are independent. Diffusion requires both selected models and their latent caches.
+
+```sh
+python scripts/train_atmos_autoencoder.py --config configs/training.yaml
+python scripts/train_ocean_autoencoder.py --config configs/training.yaml
+python scripts/train_diffusion.py --config configs/training.yaml
+```
+
+For a sequence of saved YAMLs, `bash scripts/train_all.sh configs/case1.yaml configs/case2.yaml` runs each stage in a fresh process and stops on failure. With no arguments it runs `configs/training.yaml`. The corresponding individual CLI stages are `md-train atmosphere`, `md-train ocean` and `md-train diffusion`.
+
+### Inputs and settings
+
+- Relative paths resolve from the training YAML. The three NetCDF paths resolve from `data_root`. The `{member}` token expands to the full member ID. Use one member per file, with monthly fields on a common `time, lat, lon` grid. Calendar months must be unique, complete, ordered and disjoint between splits.
+- Each [atmosphere](configs/atmosphere/preprocessor.yaml) or [ocean](configs/ocean/preprocessor.yaml) YAML lists the fields in channel order. The reader also accepts `ohc300_700` for `ohc700_minus_ohc300`. Supply `phi_s` and `lsm` in the member file or set `statics` to another file on that grid.
+- Provide monthly `co2(time)` in ppm in the configured forcing file. Set `co2: null` if the member file contains it. Alignment uses year and month, so time stamps can fall on different days. There is no extrapolation.
+- Architecture settings live in [autoencoder.yaml](configs/autoencoder.yaml) and [diffusion.yaml](configs/diffusion.yaml). Shared optimizer, epoch limit and stopping settings can be overridden under `autoencoder` or `diffusion` in the training YAML. Use `--no-log-to-file` to keep console and CSV output only.
+- Both physical and standardized tensors stay on the CPU between batches. At 1° resolution the two float32 atmosphere arrays for 588 months together require about 4.5 GiB, plus preprocessing and model memory.
+
+### Outputs and restarting
+
+Each case has its own directory under `output_root/<member>/<train-range>_<valid-range>/seed-<seed>/`. Its `atmosphere`, `ocean` and `diffusion` subdirectories contain the following files.
+
+| File | Contents |
+| --- | --- |
+| `training.yaml`, `resolved.yaml` | Original training config and a runnable snapshot with overrides, absolute paths and embedded architecture and preprocessing configs |
+| `history.csv` | One row per epoch with train and validation objectives, elapsed seconds, best epoch and patience counter |
+| `fields.csv` | Physical RMSE, NetCDF unit if provided, standardized NRMSE and sample count by variable, split, prediction type and lead |
+| `model.pt`, `selection.json` | Selected weights, fitted statistics, selected epoch, validation score, stopping status and artifact checksums |
+| `latents.pt` | Autoencoder stages only. Chronological posterior means, month IDs, month features and CO₂ in ppm for each split |
+| `train.log` | Optional progress log |
+
+Rerun the same command after interruption. Each stage saves an atomic `latest.pt` with the optimizer, online and averaged parameters, best weights, patience counter and history offsets after each epoch. Training restarts at the next uncommitted epoch. The temporary checkpoint is removed after success. Completed stages are reused after checking settings and SHA-256 hashes of the selected model and latent cache. Source file checks use paths, sizes and modification times. Use a fresh output root if you change an experiment in place. Keep the same code and software environment when resuming.
+
+### What the scores mean
+
+[The VAE step](monthly_diffusion/training/autoencoder.py) minimizes the equally weighted mean of the per-variable standardized MSEs plus `beta` times KL per latent coordinate. Training uses posterior draws. Validation uses a fixed random seed for the sampled objective and also reports deterministic posterior-mean reconstructions. Early stopping tracks the validation objective with exponentially averaged weights. The lowest score wins even when the improvement is smaller than `min_delta`.
+
+For each variable, `rmse` compares inverse-transformed predictions with the original physical field. `nrmse` is the root-mean-square error in transformed, standardized space. Each sample uses cosine latitude weights and its finite targets within fitted support. The epoch metric takes the square root **after** averaging sample MSEs. For nonlinear transforms, dividing physical RMSE by a physical standard deviation gives a different quantity.
+
+[The diffusion step](monthly_diffusion/training/diffusion.py) fits channel means and population standard deviations on training latents. By default it estimates separate atmosphere and ocean AR(1) timescales from the lag-one correlation after removing a monthly climatology and linear trend for calibration only. A positive finite timescale needs more than 13 training months and a correlation strictly between zero and one. You can set explicit timescales in months in `diffusion.yaml`, with zero for independent noise.
+
+The [rollout loss](monthly_diffusion/losses.py) starts with two observed latent states and advances three months by default. Windows stay within one split. The coupled denoisers use generated histories at later leads. Selection uses the unscaled validation velocity MSE averaged over components, leads and validation seeds. The loss multiplier controls the gradient scale. With `decoded_validation: true`, the first fixed validation draw is decoded at each lead and scored against observed fields. This is a single stochastic forecast per window. Set it to false to run diffusion entirely from the latent caches and omit its `fields.csv`.
+
+Load selected models from a completed case with the package API.
+
+```python
+from pathlib import Path
+import monthly_diffusion as md
+
+run = Path("runs/r1i1p1f1/1966-01-2006-12_1958-01-1965-12/seed-0")
+atmosphere = md.Autoencoder.load(run / "atmosphere/model.pt")
+ocean = md.Autoencoder.load(run / "ocean/model.pt")
+transition = md.CoupledLatentDiffusion.load(run / "diffusion/model.pt")
+```
+
+Use `transition.normalize("ocean", mu)` before supplying posterior means to the diffusion model and `transition.denormalize("ocean", z)` before decoding. The same convention applies to `"atmosphere"`.
+
 ## Encode, sample and decode
 
 Given a training dataset `train_ds` and a batch `batch_ds` on the same grid, fit once and prepare a standardized tensor. The atmosphere and ocean use the same architecture YAML.

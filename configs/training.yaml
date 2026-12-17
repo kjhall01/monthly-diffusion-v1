@@ -1,0 +1,38 @@
+# One member, two inclusive monthly intervals and one initialization per run.
+# Relative paths resolve from this YAML. Change data_root for Derecho.
+data_root: ~/Dev/monthly-diffusion-data/data
+data: e3smv2-five-member-1850-2100/regular_latlon_1deg/e3smv2_monthly_1deg_{member}_185001-210012.nc
+co2: co2-forcing-v1/products/co2_monthly_e3sm_ssp370_185001-210012.nc
+statics: null                   # null uses phi_s and lsm from the member file
+member: r1i1p1f1
+train_times: [1966-01, 2006-12]
+valid_times: [1958-01, 1965-12]
+seed: 0
+output_root: ../runs
+log_to_file: true
+device: auto                    # cuda, mps, or cpu
+threads: null
+
+atmosphere_preprocessor: atmosphere/preprocessor.yaml
+ocean_preprocessor: ocean/preprocessor.yaml
+autoencoder_config: autoencoder.yaml
+diffusion_config: diffusion.yaml
+
+# Shared AdamW and early stopping settings. A stage can override these below.
+epochs: 400
+batch_size: 4
+patience: 5
+min_delta: 1.0e-4
+learning_rate: 1.0e-3
+weight_decay: 1.0e-4
+eps: 1.0e-6
+ema_decay: 0.995                # 0 uses the online weights
+
+autoencoder:
+  beta: 0.01
+  validation_seeds: [271828]
+diffusion:
+  rollout_steps: 3
+  loss_weight: 0.01
+  validation_seeds: [271828, 314159]
+  decoded_validation: true      # report field errors for the first validation draw

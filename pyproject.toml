@@ -7,7 +7,10 @@ name = "monthly-diffusion"
 version = "1.0.0"
 description = "Spherical neural-network architectures for monthly climate emulation"
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "torch>=2.5,<3", "xarray", "PyYAML"]
+dependencies = ["numpy", "scipy", "torch>=2.5,<3", "xarray", "netCDF4", "PyYAML"]
+
+[project.scripts]
+md-train = "monthly_diffusion.training.cli:main"
 
 [project.optional-dependencies]
 test = ["pytest"]
