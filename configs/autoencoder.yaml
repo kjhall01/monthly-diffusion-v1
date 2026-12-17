@@ -1,0 +1,13 @@
+# Grid -> M4 -> M3 -> M2. The decoder traverses the same levels in reverse.
+mesh_levels: [4, 3, 2]
+mesh_rotation: [17, 23, 11]   # degrees about x, y, z
+width: 32                     # features per node
+refiners: [6, 6, 4]           # independent blocks in each direction
+kernel_widths: [32, 32, 32]   # hidden width of each refiner's edge MLP
+latent_channels: 4
+activation: silu
+
+# One entry per hidden layer in each FiLM network.
+film_static_hidden: [32]
+film_month_hidden: [64, 64, 64, 64, 64, 64, 64]
+film_co2_hidden: [64, 64]
