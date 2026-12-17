@@ -1,0 +1,11 @@
+# Coupled v-predictors. Token count and channel widths come from the selected AEs.
+width: 152
+depth: 2
+n_heads: 8
+ffn_ratio: 1.55
+calendar_width: 304
+time_embedding_channels: 64
+sampler_timesteps: [999, 674, 373, 120, 29, 6, 0]
+# null fits AR(1) memory on training latents. Numeric values are in months.
+atmosphere_tau: null
+ocean_tau: null
