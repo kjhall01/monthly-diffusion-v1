@@ -9,9 +9,9 @@ import xarray as xr
 from torch import nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from preprocessing import Preprocessor
+from monthly_diffusion import Preprocessor
 
-CONFIG = Path(__file__).parent / "configs" / "ocean" / "preprocessor.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "configs" / "ocean" / "preprocessor.yaml"
 
 
 def example_ocean():

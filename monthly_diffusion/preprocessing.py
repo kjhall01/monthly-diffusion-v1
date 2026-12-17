@@ -148,7 +148,7 @@ def _field(ds, name):
 class Preprocessor(nn.Module):
     """Fit once on training months. Variable order is the order in transforms.
 
-    center, std, valid_mask and lat_weights are persistent PyTorch buffers.
+    center, std, valid_mask, lat_weights and statics are persistent PyTorch buffers.
     Coordinates and attributes stay on the host for exact xarray reconstruction.
     """
 
@@ -160,11 +160,18 @@ class Preprocessor(nn.Module):
         scaling: str = "residual_global",
         *,
         node_mask_variable: str | None = None,
+        statics: xr.Dataset | None = None,
     ):
         super().__init__()
         self._configure(transforms, centering, scaling, node_mask_variable)
         self.lat, self.lon = (a.copy() for a in _grid(train_ds))
         self.attrs = {v: _attrs(train_ds[v].attrs) for v in self.variables}
+        self.register_buffer("statics", None)
+        self.topo_mean = self.topo_std = None
+        if statics is not None:
+            self._fit_statics(statics)
+        elif "phi_s" in train_ds or "lsm" in train_ds:
+            self._fit_statics(train_ds)
         self._fit(train_ds)
 
     def _configure(self, variables, centering, scaling, node_mask_variable):
@@ -184,15 +191,45 @@ class Preprocessor(nn.Module):
         self.node_mask_variable = node_mask_variable
 
     @classmethod
-    def from_config(cls, train_ds, config):
-        """Accept a parsed mapping or a path to one component's YAML file."""
+    def from_config(cls, train_ds, config, *, statics=None):
+        """Read one YAML or mapping. By default phi_s and lsm come from train_ds."""
         if isinstance(config, (str, Path)):
             config = yaml.load(Path(config).read_text(encoding="utf-8"), Loader=_ConfigLoader)
         if not isinstance(config, Mapping) or "variables" not in config:
             raise ValueError("Expected one component config with a variables mapping")
         options = dict(config)
         variables = options.pop("variables")
-        return cls(train_ds, transforms=variables, **options)
+        return cls(train_ds, transforms=variables, statics=statics, **options)
+
+    def _check_grid(self, ds):
+        lat, lon = _grid(ds)
+        if not (np.array_equal(lat, self.lat) and np.array_equal(lon, self.lon)):
+            raise ValueError("Input grid or coordinate order differs from the training grid")
+
+    def _fit_statics(self, ds):
+        """Keep standardized surface geopotential and unscaled land fraction."""
+        self._check_grid(ds)
+
+        def field(name):
+            if name not in ds:
+                raise ValueError(f"Missing static field {name!r}. Supply both phi_s and lsm.")
+            a = ds[name]
+            if "time" in a.dims:
+                first = a.isel(time=0, drop=True)
+                if not bool((a == first).all().compute()):
+                    raise ValueError(f"{name} must be constant in time")
+                a = first
+            values = a.transpose("lat", "lon").to_numpy()
+            if not np.isfinite(values).all():
+                raise ValueError(f"Nonfinite static values in {name}")
+            return values
+
+        topo, land = field("phi_s"), field("lsm")
+        self.topo_mean = float(topo.mean())
+        self.topo_std = max(float(topo.std()), 1e-6)
+        topo = (topo - self.topo_mean) / self.topo_std
+        fields = np.stack([topo, land], axis=-1).astype("float32")
+        self.statics = torch.from_numpy(fields).reshape(1, -1, 2)
 
     @torch.no_grad()
     def _fit(self, ds):
@@ -238,10 +275,8 @@ class Preprocessor(nn.Module):
 
     def to_graph(self, ds: xr.Dataset) -> Tensor:
         """Pack physical fields in channel order. Preserve missing cells as NaNs."""
-        lat, lon = _grid(ds)
-        if not (np.array_equal(lat, self.lat) and np.array_equal(lon, self.lon)):
-            raise ValueError("Input grid or coordinate order differs from the training grid")
-        shape = (ds.sizes["time"], len(lat), len(lon), len(self.variables))
+        self._check_grid(ds)
+        shape = (ds.sizes["time"], len(self.lat), len(self.lon), len(self.variables))
         fields = torch.empty(shape, dtype=torch.float32)
         for i, name in enumerate(self.variables):
             fields[..., i] = _field(ds, name)
@@ -329,6 +364,8 @@ class Preprocessor(nn.Module):
         return {
             "config": self.get_config(),
             "attrs": self.attrs,
+            "topo_mean": self.topo_mean,
+            "topo_std": self.topo_std,
             "lat": self.lat.tolist(),
             "lon": self.lon.tolist(),
         }
@@ -339,6 +376,8 @@ class Preprocessor(nn.Module):
             raise ValueError("Checkpoint channel order or transforms differ")
         self.lat, self.lon = np.asarray(state["lat"]), np.asarray(state["lon"])
         self.attrs = state["attrs"]
+        self.topo_mean = state.get("topo_mean")
+        self.topo_std = state.get("topo_std")
 
     @classmethod
     def from_state_dict(cls, state, *, prefix=""):
@@ -352,5 +391,6 @@ class Preprocessor(nn.Module):
         obj._configure(**data["_extra_state"]["config"])
         for name in ("center", "std", "valid_mask", "lat_weights"):
             obj.register_buffer(name, torch.empty_like(data[name]))
+        obj.register_buffer("statics", torch.empty_like(data["statics"]) if "statics" in data else None)
         obj.load_state_dict(data)
         return obj

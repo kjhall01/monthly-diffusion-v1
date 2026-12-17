@@ -7,6 +7,14 @@ name = "monthly-diffusion"
 version = "1.0.0"
 description = "Spherical neural-network architectures for monthly climate emulation"
 requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "torch>=2.5,<3", "xarray", "PyYAML"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "monthly-preprocessing"]
+testpaths = ["tests"]
 
 # Repository layout: monthly_diffusion/ sits beside this pyproject.toml.
 # Namespace discovery also works without monthly_diffusion/__init__.py.

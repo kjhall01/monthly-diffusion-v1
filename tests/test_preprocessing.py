@@ -8,7 +8,7 @@ import yaml
 from torch import nn
 
 from demo import CONFIG, example_ocean
-from preprocessing import Identity, InverseSoftplus, Log1p, Logit, Preprocessor
+from monthly_diffusion import Identity, InverseSoftplus, Log1p, Logit, Preprocessor
 
 
 @pytest.fixture
@@ -134,7 +134,7 @@ def test_standalone_and_parent_checkpoint(ocean, tmp_path):
 
 
 def test_atmospheric_config_and_round_trip():
-    path = Path(__file__).parent / "configs" / "atmosphere" / "preprocessor.yaml"
+    path = Path(__file__).resolve().parents[1] / "configs" / "atmosphere" / "preprocessor.yaml"
     cfg = yaml.safe_load(path.read_text())
     ds = example_ocean()
     atm = xr.Dataset({v: ds.mld for v in cfg["variables"]})
