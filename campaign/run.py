@@ -141,7 +141,7 @@ def check_fields(ds, cfg, member, grid):
     return axes
 
 
-def check_inputs(jobs, heldout=None):
+def check_inputs(jobs, heldout=None, *, check_device=True):
     """Check coordinates and metadata. A training-only queue needs only its own members."""
     first = jobs[0][1]
     if not first["co2"]:
@@ -153,7 +153,8 @@ def check_inputs(jobs, heldout=None):
     if missing:
         raise FileNotFoundError("Missing campaign inputs\n" + "\n".join(missing))
     device = first["device"]
-    torch.ones(1, device=device).cpu()
+    if check_device:
+        torch.ones(1, device=device).cpu()
     grid = None
     with xr.open_dataset(first["co2"]) as co2:
         if heldout:
@@ -176,7 +177,8 @@ def check_inputs(jobs, heldout=None):
             if (not {"phi_s", "lsm"} <= set(ds.variables)
                     or any(not np.array_equal(x, y) for x, y in zip(grid, _grid(ds)))):
                 raise ValueError("Check phi_s, lsm and the static field grid")
-    print(f"Input check passed for {len(paths)} member files on {device}.", flush=True)
+    suffix = f" on {device}" if check_device else " (device check deferred to worker)"
+    print(f"Input check passed for {len(paths)} member files{suffix}.", flush=True)
 
 
 def selected(cfg, directory, *, training=False):
