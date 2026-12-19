@@ -159,3 +159,37 @@ for entry in spec["cases"]:
 """
     subprocess.run([sys.executable, "-c", probe], check=True, cwd=attempt,
                    env=dict(os.environ, PYTHONPATH=str(pilot.ROOT)))
+
+
+def test_rollout_submission_uses_frozen_design_and_never_trains(queue, monkeypatch):
+    output, jobs = queue
+    spec = dict(design=dict(members=5, control_years=500, names=["piControl"]), inputs={}, models={})
+    monkeypatch.setattr(pilot.experiments, "pending", lambda *args: [1, 3])
+    monkeypatch.setattr(pilot, "pending", lambda *a: pytest.fail("training path"))
+    monkeypatch.setattr(pilot, "run_stage", lambda *a: pytest.fail("training path"))
+
+    def fake_submit(cmd, **kwargs):
+        assert cmd[0] == "qsub" and "-J" not in cmd
+        return subprocess.CompletedProcess(cmd, 0, "456.site\n", "")
+
+    monkeypatch.setattr(pilot.subprocess, "run", fake_submit)
+    pilot.submit(output, jobs, "TEST", spec)
+    attempt = next((output / "pilot").glob("*/pilot.json")).parent
+    assert (attempt / "campaign/experiments.py").is_file()
+    frozen = json.loads((attempt / "pilot.json").read_text())
+    assert frozen["slots"] == [1, 3] and frozen["experiments"] == spec
+    assert not (output / "plan").exists()
+    monkeypatch.setattr(pilot, "ROOT", attempt)
+    monkeypatch.setenv("PBS_JOBID", "456.site")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: "test")
+    monkeypatch.setattr(torch, "set_num_threads", lambda n: None)
+    monkeypatch.setattr(torch, "ones", lambda *a, **kw: torch.zeros(1))
+    calls = []
+    monkeypatch.setattr(pilot.experiments, "execute", lambda *args: calls.append(args))
+    pilot.execute(slot=1)
+    case, cfg, path = jobs[1]
+    assert calls == [(case.case_id, cfg, path, spec)]
+    with pytest.raises(ValueError, match="Unexpected worker"):
+        pilot.execute(slot=0)

@@ -141,7 +141,7 @@ def check_fields(ds, cfg, member, grid):
     return axes
 
 
-def check_inputs(jobs, heldout=None, *, check_device=True):
+def check_inputs(jobs, heldout=None, *, check_device=True, forcing_periods=None):
     """Check coordinates and metadata. A training-only queue needs only its own members."""
     first = jobs[0][1]
     if not first["co2"]:
@@ -158,12 +158,14 @@ def check_inputs(jobs, heldout=None, *, check_device=True):
     grid = None
     with xr.open_dataset(first["co2"]) as co2:
         if heldout:
-            forcing(co2, min(STARTS))
+            forcing_periods = forcing_periods or {year: "2100-12" for year in STARTS}
+            for year, end in forcing_periods.items():
+                forcing(co2, year, end)
         for member, path in paths.items():
             with xr.open_dataset(path, cache=False) as ds:
                 grid = check_fields(ds, first, member, grid)
                 if heldout:
-                    for year in STARTS:
+                    for year in forcing_periods:
                         select_period(ds, [f"{year}-01", f"{year}-02"])
                 else:
                     if not first["statics"] and not {"phi_s", "lsm"} <= set(ds.variables):
@@ -227,9 +229,9 @@ def train(output, jobs):
         selected(cfg, directory, training=True)
 
 
-def evaluation_paths(args):
+def evaluation_paths(args, members=None):
     result = {}
-    for member in evaluation_members():
+    for member in members or evaluation_members():
         if args.eval_data:
             path = Path(args.eval_data.format(member=member)).expanduser().resolve()
         else:

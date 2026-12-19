@@ -1,4 +1,4 @@
-"""One Derecho GPU node, four real campaign fits. No arrays or automatic retries."""
+"""One Derecho GPU node for four fits or their climate experiments."""
 
 import argparse
 from datetime import datetime, timezone
@@ -13,8 +13,9 @@ import sys
 import time
 
 import torch
+import yaml
 
-from campaign import run
+from campaign import experiments, run
 from monthly_diffusion.training.cli import STAGES, digest, run_stage, source_info, stage_lock
 from monthly_diffusion.training.config import load_config
 
@@ -55,9 +56,10 @@ def pending(jobs):
     return slots
 
 
-def snapshot(output, jobs, slots):
+def snapshot(output, jobs, slots, suite=None):
     """Keep worker code and resolved YAMLs stable while PBS queues the job."""
-    run.prepare(output, jobs)
+    if suite is None:
+        run.prepare(output, jobs)
     attempt = output / "pilot" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     attempt.mkdir(parents=True)
     for source in (ROOT / "monthly_diffusion").rglob("*.py"):
@@ -65,16 +67,19 @@ def snapshot(output, jobs, slots):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
     (attempt / "campaign").mkdir()
-    for name in ("__init__.py", "run.py", "derecho.py", "derecho.pbs", "manifest.csv"):
+    for name in ("__init__.py", "run.py", "experiments.py", "derecho.py", "derecho.pbs", "manifest.csv"):
         shutil.copyfile(ROOT / "campaign" / name, attempt / "campaign" / name)
     cases = []
     for slot, (case, cfg, _) in enumerate(jobs):
         path = attempt / (case.case_id + ".yaml")
-        shutil.copyfile(output / "plan" / path.name, path)
+        if suite is None:
+            shutil.copyfile(output / "plan" / path.name, path)
+        else:
+            path.write_text(yaml.safe_dump(cfg, sort_keys=False))
         cases.append(dict(slot=slot, case=case.case_id, config_sha256=digest(path),
-                          sources=source_info(cfg)))
+                          sources=source_info(cfg) if suite is None else None))
     spec = dict(output=str(output), prefix=sys.prefix, torch=str(torch.__version__),
-                slots=slots, cases=cases)
+                slots=slots, cases=cases, experiments=suite)
     (attempt / "pilot.json").write_text(json.dumps(spec, indent=2) + "\n")
     return attempt
 
@@ -90,7 +95,7 @@ def check_previous(job_id):
         raise RuntimeError(f"Job {job_id} is still active. Check qstat -f {job_id}")
 
 
-def submit(output, jobs, account):
+def submit(output, jobs, account, suite=None):
     if (not account or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", account)
             or account in {"PROJECT", "YOUR_PROJECT", "YOUR_GPU_PROJECT"}):
         raise ValueError("Supply your Derecho GPU project with --account PROJECT")
@@ -98,15 +103,15 @@ def submit(output, jobs, account):
         latest = output / "pilot" / "last-job.txt"
         if latest.exists():
             check_previous(latest.read_text().strip())
-        slots = pending(jobs)
+        slots = pending(jobs) if suite is None else experiments.pending(jobs, suite)
         if not slots:
-            print("All four fits verified. No job submitted.")
+            print("All requested work verified. No job submitted.")
             return
         if not torch.version.cuda:
             raise RuntimeError("Activate a CUDA build of PyTorch before submission")
         if not (Path(sys.prefix) / "conda-meta").is_dir():
             raise RuntimeError("Activate the training conda environment before submission")
-        attempt = snapshot(output, jobs, slots)
+        attempt = snapshot(output, jobs, slots, suite)
         print("Attempt:", attempt, flush=True)
         command = ["qsub", "-A", account, "-v", "MD_CONDA_PREFIX,MD_PILOT_DIR",
                    "-o", str(attempt / "pbs.log"), "campaign/derecho.pbs"]
@@ -132,12 +137,13 @@ def load_job(attempt, entry):
     if digest(path) != entry["config_sha256"]:
         raise ValueError(f"Changed training config {path}")
     cfg, directory, source = load_config(path)
-    if cfg["device"] != "cuda" or source_info(cfg) != entry["sources"]:
+    if cfg["device"] != "cuda" or (entry["sources"] is not None
+                                    and source_info(cfg) != entry["sources"]):
         raise ValueError(f"Expected CUDA and unchanged inputs for {path}")
     return cfg, directory, source
 
 
-def worker(attempt, entry):
+def worker(attempt, entry, suite=None):
     if torch.cuda.device_count() != 1:
         raise RuntimeError("Worker needs exactly one visible GPU")
     torch.set_num_threads(4)
@@ -145,6 +151,8 @@ def worker(attempt, entry):
     print(f"{entry['case']} on {torch.cuda.get_device_name(0)} "
           f"CUDA_VISIBLE_DEVICES={os.environ['CUDA_VISIBLE_DEVICES']}", flush=True)
     cfg, directory, source = load_job(attempt, entry)
+    if suite is not None:
+        return experiments.execute(entry["case"], cfg, directory, suite)
     for stage in STAGES:
         run_stage(cfg, directory, source, stage)
         torch.cuda.empty_cache()
@@ -153,7 +161,7 @@ def worker(attempt, entry):
 
 
 def supervise(attempt, entries, tokens):
-    """Fail promptly on a bad worker. The trainer commits progress after every epoch."""
+    """Fail promptly on a bad worker. Workers checkpoint each epoch or forecast year."""
     active = {}
     try:
         for entry in entries:
@@ -201,7 +209,7 @@ def execute(slot=None):
     if slot is not None:
         if slot not in spec["slots"]:
             raise ValueError("Unexpected worker slot")
-        return worker(ROOT, spec["cases"][slot])
+        return worker(ROOT, spec["cases"][slot], spec["experiments"])
 
     signal.signal(signal.SIGTERM, interrupted)
     print(f"PyTorch {torch.__version__}, CUDA {torch.version.cuda}, Python {sys.executable}", flush=True)
@@ -218,6 +226,13 @@ def execute(slot=None):
             supervise(ROOT, entries, tokens)
         else:
             monitor_workers(entries, tokens)
+        if spec["experiments"] is not None:
+            cases = {c.case_id: c for c in run.read_cases()}
+            jobs = [(cases[e["case"]], *load_job(ROOT, e)[:2]) for e in spec["cases"]]
+            if experiments.pending(jobs, spec["experiments"]):
+                raise RuntimeError("Missing verified experiment outputs")
+            print("All requested experiments verified.", flush=True)
+            return
         for entry in spec["cases"]:
             cfg, directory, _ = load_job(ROOT, entry)
             run.selected(cfg, directory, training=True)
@@ -244,7 +259,13 @@ def main(argv=None):
     parser.add_argument("--output-root", type=Path, default=OUTPUT)
     parser.add_argument("--account", default=os.getenv("DERECHO_PROJECT"))
     parser.add_argument("--slot", type=int, choices=range(4), help=argparse.SUPPRESS)
+    parser.add_argument("--experiments", action="store_true",
+                        help="Evaluate the four completed fits instead of training")
+    experiments.add_options(parser)
     args = parser.parse_args(argv)
+    if not args.experiments and any(v is not None for v in
+                                    (args.members, args.control_years, args.experiment, args.eval_data)):
+        parser.error("rollout options require --experiments")
     if args.command == "_node":
         return execute()
     if args.command == "_worker":
@@ -252,6 +273,19 @@ def main(argv=None):
             parser.error("missing worker slot")
         return execute(args.slot)
     output, jobs = pilot_jobs(args.data_root.expanduser().resolve(), args.output_root)
+    if args.experiments:
+        args.config = run.TEMPLATE
+        design = experiments.design_from_args(args)
+        experiments.show(jobs, design)
+        if args.command == "plan":
+            return
+        spec = experiments.preflight(args, jobs, design, check_device=False)
+        if args.command == "submit":
+            return submit(output, jobs, args.account, spec)
+        experiments.pending(jobs, spec)
+        if args.command == "status" and (output / "pilot/last-job.txt").exists():
+            print("Last submission: qstat -f", (output / "pilot/last-job.txt").read_text().strip())
+        return
     show(output, jobs)
     if args.command == "plan":
         return
