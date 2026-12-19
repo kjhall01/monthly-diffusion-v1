@@ -1,6 +1,6 @@
 # One-node Derecho training pilot
 
-This pilot trains four of the [40 campaign cases](manifest.csv). Each process has one GPU and trains the atmosphere VAE, ocean VAE and coupled diffusion model in sequence. The pilot stops after training. There is no job array, automatic resubmission or evaluation rollout.
+This pilot trains four of the [40 campaign cases](manifest.csv). Each process has one GPU and trains the atmosphere VAE, ocean VAE and coupled diffusion model in sequence. The default job stops after training. Once the fits finish, use [the separate experiment submission](EXPERIMENTS.md#derecho) to generate the two controls and the historical/SSP3-7.0 ensemble. Neither mode uses a job array or automatic resubmission.
 
 | GPU slot | Member | Seed | Validation | Training |
 | --- | --- | ---: | --- | --- |

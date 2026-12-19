@@ -22,15 +22,16 @@ def evaluation_members():
     return tuple(f"r{i}i1p1f1" for i in range(6, 22))
 
 
+def trajectory_seed(base, member):
+    """Stable stream ID for one noise draw across fits and forcing scenarios."""
+    message = json.dumps([base, member], sort_keys=True).encode()
+    return int(sha256(message).hexdigest()[:8], 16)
+
+
 def trajectories(members=None):
     """Each member gets two independent streams paired across all fits and starts."""
-    rows = []
-    for member in members or evaluation_members():
-        for base in BASE_SEEDS:
-            message = json.dumps([base, member], sort_keys=True).encode()
-            seed = int(sha256(message).hexdigest()[:8], 16)
-            rows.append(dict(member=member, noise_base_seed=base, seed=seed))
-    return rows
+    return [dict(member=member, noise_base_seed=base, seed=trajectory_seed(base, member))
+            for member in members or evaluation_members() for base in BASE_SEEDS]
 
 
 def evaluation_timesteps():
@@ -46,10 +47,22 @@ def forcing(source, year, end="2100-12"):
     return dates.astype(str).tolist(), month_features(time), align_co2(source, time)
 
 
-def encode_initial(aes, transition, paths, year, months, ppm):
+def control_forcing(source, year, years):
+    """Two observed months followed by exactly 12 * years fixed-CO2 forecasts."""
+    _, calendar, observed = forcing(source, year, end=f"{year}-12")
+    n = 12 * years + 2
+    # Month resolution works past 2262. Never cast these synthetic dates to ns.
+    dates = np.datetime64(f"{year}-01", "M") + np.arange(n)
+    ppm = observed.mean().expand(n).clone()
+    ppm[:2] = observed[:2]  # identical encoding to the paired transient start
+    return dates.astype(str).tolist(), calendar.repeat(years + 1, 1)[:n], ppm
+
+
+def encode_initial(aes, transition, paths, year, months, ppm, rows=None):
     """Read exactly January and February. Use the training preprocessor for each AE."""
-    history = {c: [] for c in COMPONENTS}
-    for path in paths.values():
+    rows = trajectories(paths) if rows is None else rows
+    history = {c: {} for c in COMPONENTS}
+    for member, path in paths.items():
         with xr.open_dataset(path, cache=False) as source:
             ds = select_period(source, [f"{year}-01", f"{year}-02"])
             if "ohc300_700" in ds and "ohc700_minus_ohc300" not in ds:
@@ -58,8 +71,8 @@ def encode_initial(aes, transition, paths, year, months, ppm):
                 pr = ae.preprocessor
                 x = pr.scale(pr.apply_transforms(pr.to_graph(ds)))
                 mu, _ = ae.encode(x, months[:2], (ppm[:2, None] / 280).log())
-                history[name].append(transition.normalize(name, mu))
-    return {name: torch.stack(values, 1).repeat_interleave(len(BASE_SEEDS), 1)
+                history[name][member] = transition.normalize(name, mu)
+    return {name: torch.stack([values[r["member"]] for r in rows], 1)
             for name, values in history.items()}
 
 
@@ -129,29 +142,42 @@ def verify_decoding(aes, model, history, months, ppm, batch_size):
                     raise FloatingPointError(f"Invalid decoded {name} support in trajectory {row}")
 
 
+def archive_identity(provenance, rows, year, dates, timesteps, device):
+    return dict(provenance, trajectories=rows, start_year=year, end=dates[-1],
+                timesteps=list(timesteps), device=str(device), torch_version=str(torch.__version__))
+
+
+def verified(directory, index, predicted_months):
+    marker = directory / "verified.json"
+    if not marker.exists():
+        return False
+    receipt = json.loads(marker.read_text())
+    if (receipt["index_sha256"] != digest(directory / "index.json")
+            or receipt["predicted_months"] != predicted_months
+            or receipt["trajectories"] != len(index["identity"]["trajectories"])
+            or len(index["files"]) != 1 + (predicted_months + 11) // 12):
+        raise ValueError(f"Invalid verification receipt for {directory}")
+    return True
+
+
 @torch.inference_mode()
-def run_start(directory, aes, model, paths, year, schedule, provenance, batch_size):
+def run_start(directory, aes, model, paths, year, schedule, provenance, batch_size, *, rows=None):
     """Commit one chunk every twelve months. Resume with both histories, noise and RNG."""
     dates, months, ppm = schedule
     device = model.atmosphere_mean.device
-    rows = trajectories(paths)
-    identity = dict(provenance, trajectories=rows, start_year=year, end=dates[-1],
-                    timesteps=list(model.sampler_timesteps), device=str(device),
-                    torch_version=str(torch.__version__))
+    rows = trajectories(paths) if rows is None else rows
+    identity = archive_identity(provenance, rows, year, dates, model.sampler_timesteps, device)
     index = open_archive(directory, identity)
     marker = directory / "verified.json"
     count = len(index["files"]) - 1
-    if marker.exists():
-        if (json.loads(marker.read_text())["index_sha256"] != digest(directory / "index.json")
-                or count != (len(dates) - 2 + 11) // 12):
-            raise ValueError(f"Invalid verification receipt for {directory}")
+    if verified(directory, index, len(dates) - 2):
         print(f"Reusing verified forecasts from {year}", flush=True)
         return
 
     generators = [torch.Generator().manual_seed(row["seed"]) for row in rows]
     months, ppm = months.to(device), ppm.to(device)
     if count < 0:
-        initial = encode_initial(aes, model, paths, year, months, ppm)
+        initial = encode_initial(aes, model, paths, year, months, ppm, rows)
         if not all(torch.isfinite(z).all() for z in initial.values()):
             raise FloatingPointError("Nonfinite initial history")
         record(directory, index, "initial.pt", dict(
@@ -195,16 +221,26 @@ def run_start(directory, aes, model, paths, year, schedule, provenance, batch_si
                              variables={k: list(ae.preprocessor.variables) for k, ae in aes.items()}))
 
 
-def forecast(directory, cfg, model_hashes, paths, starts):
-    """Evaluate a selected fit with a fresh observed history for each start year."""
+def load_models(directory, cfg):
+    """Load a selected fit once for a group of forecasts."""
     device = cfg["device"]
     if cfg["threads"]:
         torch.set_num_threads(cfg["threads"])
     aes = {c: Autoencoder.load(directory / c / "model.pt", device=device) for c in COMPONENTS}
     transition = CoupledLatentDiffusion.load(directory / "diffusion/model.pt", device=device)
     transition.sampler_timesteps = evaluation_timesteps()
+    return aes, transition
+
+
+def input_identity(cfg, paths):
     sources = {m: [str(path), path.stat().st_size, path.stat().st_mtime_ns] for m, path in paths.items()}
-    identity = dict(models=model_hashes, sources=sources, co2_sha256=digest(Path(cfg["co2"])))
+    return dict(sources=sources, co2_sha256=digest(Path(cfg["co2"])))
+
+
+def forecast(directory, cfg, model_hashes, paths, starts):
+    """Evaluate a selected fit with a fresh observed history for each start year."""
+    aes, transition = load_models(directory, cfg)
+    identity = dict(models=model_hashes, **input_identity(cfg, paths))
     with xr.open_dataset(cfg["co2"]) as co2:
         for year in starts:
             run_start(directory / "rollouts" / f"from_{year}", aes, transition, paths,

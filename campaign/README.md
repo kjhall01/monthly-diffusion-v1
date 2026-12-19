@@ -45,6 +45,10 @@ All intervals run from January of the first year to December of the last. Each f
 
 The runner takes the member, dates and seed from the manifest and uses the campaign cap of 1,000 epochs for all three stages. The shipped template uses patience 5, β = 0.01, EMA selection, train-only latent normalization, separate calibrated atmosphere and ocean AR(1) timescales, and a three-month diffusion objective with seven denoising evaluations. See the [training guide](../README.md#train-one-case) for histories, metrics and restart behavior.
 
+## Climate experiments
+
+Use the [five-member experiment guide](EXPERIMENTS.md) for the two fixed-CO₂ controls and the historical/SSP3-7.0 ensemble. The commands below implement the original two-start forecast design.
+
 ## Held-out forecasts
 
 Run these separately when r6–r21 and the selected models are available. You can use the same `--case` option for one completed fit. With no case filter, `rollout` checks all 40 fits before generation.

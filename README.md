@@ -15,6 +15,8 @@ python -m pytest -q
 
 ## Verification campaign
 
+The [five-member climate pilot](campaign/EXPERIMENTS.md) runs two 500-year fixed-CO₂ controls and a historical/SSP3-7.0 ensemble after training. Preview one fit with `python -m campaign.experiments plan` or all four Derecho pilot fits with `python -m campaign.derecho plan --experiments`.
+
 The [Derecho pilot](campaign/DERECHO.md) submits four genuine training cases on one GPU node. Run `python -m campaign.derecho plan` to preview their assignment.
 
 The [serial Mac mini guide](campaign/README.md) covers all 40 fits, held-out forecasts and restarts. Run `python campaign/run.py plan` to inspect the exact cases before launching anything.
